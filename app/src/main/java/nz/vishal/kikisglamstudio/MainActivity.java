@@ -23,6 +23,7 @@ public class MainActivity extends Activity {
     private static final String START_URL = "https://" + HOST + "/assets/www/index.html";
 
     private WebView web;
+    private FullGameStore store;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -75,6 +76,11 @@ public class MainActivity extends Activity {
             }
         });
 
+        // The one-time "Full game" purchase (Google Play Billing). Only the game's own pages are loaded,
+        // because every other link opens outside the app.
+        store = new FullGameStore(this, web);
+        web.addJavascriptInterface(store, "KikiStoreAndroid");
+
         if (savedInstanceState != null) web.restoreState(savedInstanceState);
         else web.loadUrl(START_URL);
     }
@@ -106,6 +112,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (store != null) store.end();
         web.destroy();
         super.onDestroy();
     }
