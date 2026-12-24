@@ -1,0 +1,109 @@
+name: Build iPhone app
+
+# Run it from the Actions tab: "Build iPhone app" > "Run workflow".
+# Builds on GitHub's Mac (free for public repositories) and sends the app to App Store Connect / TestFlight.
+#
+# Repository secrets needed (Settings > Secrets and variables > Actions):
+#   ASC_API_KEY_P8   the whole text of the App Store Connect API key (.p8 file), including the BEGIN/END lines
+#   ASC_KEY_ID       the key's Key ID (10 characters)
+#   ASC_ISSUER_ID    the Issuer ID shown above the keys list
+#   APPLE_TEAM_ID    developer.apple.com > Account > Membership details > Team ID
+# The key needs the "Admin" role so Apple can create the signing certificate automatically.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: "Version shown to players (e.g. 1.0.0)"
+        required: true
+        default: "1.0.0"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+    steps:
+      - name: Get the project
+        uses: actions/checkout@v4
+
+      - name: Check the secrets are set
+        env:
+          P8: ${{ secrets.ASC_API_KEY_P8 }}
+        run: |
+          missing=""
+          [ -z "$P8" ] && missing="$missing ASC_API_KEY_P8"
+          [ -z "$KEY_ID" ] && missing="$missing ASC_KEY_ID"
+          [ -z "$ISSUER_ID" ] && missing="$missing ASC_ISSUER_ID"
+          [ -z "$TEAM_ID" ] && missing="$missing APPLE_TEAM_ID"
+          if [ -n "$missing" ]; then echo "::error::Add these repository secrets first:$missing"; exit 1; fi
+
+      - name: Copy the latest game from vszanz.github.io
+        run: |
+          git clone --depth 1 https://github.com/VSZANZ/VSZANZ.github.io.git site
+          W=ios/www
+          rm -rf "$W" && mkdir -p "$W"
+          cp site/index.html site/privacy.html "$W"/
+          cp -r site/fonts site/icons "$W"/
+          sed -i '' '/rel="manifest"/d; /serviceWorker/d' "$W/index.html"
+          ls -R "$W"
+
+      - name: Use the newest Xcode
+        run: |
+          X=$(ls -d /Applications/Xcode_*.app | grep -v beta | sort -V | tail -1)
+          echo "Using $X"
+          sudo xcode-select -s "$X"
+          xcodebuild -version
+
+      - name: Make the Xcode project
+        run: |
+          brew install xcodegen
+          cd ios && xcodegen generate
+
+      - name: Write the App Store Connect API key
+        env:
+          P8: ${{ secrets.ASC_API_KEY_P8 }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/keys"
+          printf '%s\n' "$P8" > "$RUNNER_TEMP/keys/AuthKey_$KEY_ID.p8"
+
+      - name: Build the app (archive)
+        run: |
+          cd ios
+          xcodebuild -project KikisGlamStudio.xcodeproj -scheme KikisGlamStudio -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/Kiki.xcarchive" \
+            DEVELOPMENT_TEAM="$TEAM_ID" MARKETING_VERSION="${{ inputs.version_name }}" CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/keys/AuthKey_$KEY_ID.p8" -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER_ID" \
+            archive
+
+      - name: Send to App Store Connect (TestFlight)
+        run: |
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>$TEAM_ID</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+            <key>uploadSymbols</key><true/>
+          </dict></plist>
+          PLIST
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/Kiki.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" -exportPath "$RUNNER_TEMP/export" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/keys/AuthKey_$KEY_ID.p8" -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER_ID"
+          echo "### Kiki's Glam Studio iOS ${{ inputs.version_name }} (build ${{ github.run_number }}) sent to App Store Connect" >> "$GITHUB_STEP_SUMMARY"
+          echo "It appears in TestFlight after Apple processes it (about 10–30 minutes)." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove the key file
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/keys"
